@@ -1,5 +1,7 @@
 <!DOCTYPE html>
 <html lang="ko"><head>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1.0,viewport-fit=cover">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -138,7 +140,12 @@ color:var(--text2);font-size:12px;cursor:pointer;transition:.2s}
 input,textarea{user-select:text;-webkit-user-select:text}
 .btn,.icoBtn,.smBtn,.eyeBtn,.closeBtn,.chip,.setBtn{cursor:pointer}
 @media(min-width:600px){.vBody{padding:16px 20% 80px}}
+/* CLOUD STATUS */
+.cloudStat{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text3);margin-top:4px}
+.cloudStat.on{color:var(--ok)}
+.cloudStat .dot{width:6px;height:6px;border-radius:50%;background:currentColor}
 </style></head><body>
+
 
 <!-- LOGIN -->
 <div id="sLogin" class="scr on">
@@ -160,13 +167,17 @@ input,textarea{user-select:text;-webkit-user-select:text}
 <div class="hTop">
 <div class="hLogo"><div class="ico">🔐</div><span>Connect Vault</span></div>
 <div class="hActs">
+<button class="icoBtn" onclick="showOverlay('oCloud')" id="cloudBtn" title="클라우드 동기화">☁️</button>
 <button class="icoBtn" onclick="showOverlay('oGen')" title="비밀번호 생성기">🎲</button>
+
 <button class="icoBtn" onclick="showOverlay('oSet')" title="설정">⚙️</button>
 <button class="icoBtn" onclick="app.lock()" title="잠그기">🔒</button>
 </div>
 </div>
 <div class="srch"><span class="srchIco">🔍</span><input type="search" id="srchIn" placeholder="서비스 또는 아이디 검색..." oninput="app.render()"></div>
+<div id="cloudStatus" class="cloudStat" style="display:none"><div class="dot"></div><span>클라우드 동기화 중...</span></div>
 </div>
+
 <div class="vBody" id="vBody"></div>
 <button class="fab" onclick="showOverlay('oAdd')">＋</button>
 </div>
@@ -249,6 +260,29 @@ input,textarea{user-select:text;-webkit-user-select:text}
 <button class="btn btnP" style="margin-top:6px" onclick="app.setup()">설정 완료</button>
 </div>
 </div>
+<!-- CLOUD MODAL -->
+<div class="overlay" id="oCloud">
+<div class="mPanel">
+<div class="mHdr"><h3>☁️ 클라우드 동기화 설정</h3><button class="closeBtn" onclick="hideOverlay('oCloud')">✕</button></div>
+<div id="cloudSetup">
+<div class="mRow"><label>Supabase URL</label><input class="mInput" id="sbUrl" placeholder="https://your-project.supabase.co"></div>
+<div class="mRow"><label>Supabase Anon Key</label><input class="mInput" id="sbKey" placeholder="your-anon-key"></div>
+<button class="btn btnP" onclick="cloud.init()">연결 및 초기화</button>
+</div>
+<div id="cloudAuth" style="display:none">
+<div class="mRow"><label>이메일</label><input class="mInput" id="cEmail" placeholder="email@example.com"></div>
+<div class="mRow"><label>비밀번호</label><input class="mInput" type="password" id="cPw" placeholder="클라우드 계정 비밀번호"></div>
+<div style="display:flex;gap:8px;margin-top:10px">
+<button class="btn btnP" onclick="cloud.login()">로그인</button>
+<button class="btn btnS" onclick="cloud.signup()">회원가입</button>
+</div>
+</div>
+<div id="cloudInfo" style="display:none">
+<div class="setRow"><div class="setInfo"><h4 id="userMail">user@example.com</h4><p>동기화 활성화됨</p></div><button class="setBtn red" onclick="cloud.logout()">로그아웃</button></div>
+</div>
+</div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
@@ -383,6 +417,21 @@ var DB = {
       t.onsuccess = function() { r(t.result); };
     });
   },
+  addWithId: function(id, svc, usr, epw, memo, ts) {
+    var self = this;
+    return new Promise(function(r) {
+      var t = self.tx("pw", "readwrite").objectStore("pw").put({id: id, svc: svc, usr: usr, epw: epw, memo: memo || "", ts: ts || new Date().toISOString()});
+      t.onsuccess = function() { r(t.result); };
+    });
+  },
+  getById: function(id) {
+    var self = this;
+    return new Promise(function(r) {
+      var t = self.tx("pw").objectStore("pw").get(id);
+      t.onsuccess = function() { r(t.result); };
+    });
+  },
+
   del: function(id) {
     var self = this;
     return new Promise(function(r) {
@@ -415,6 +464,143 @@ var DB = {
   }
 };
 
+var cloud = {
+  client: null,
+  user: null,
+  init: function() {
+    var url = $("sbUrl").value.trim(), key = $("sbKey").value.trim();
+    if(!url || !key) { toast("URL과 Key를 입력하세요"); return; }
+    try {
+      this.client = supabase.createClient(url, key);
+      localStorage.setItem("sb_url", url);
+      localStorage.setItem("sb_key", key);
+      this.showView();
+      toast("연결됨");
+    } catch(e) { toast("연결 실패"); }
+  },
+  showView: function() {
+    $("cloudSetup").style.display = "none";
+    if (this.user) {
+      $("cloudAuth").style.display = "none";
+      $("cloudInfo").style.display = "block";
+      $("userMail").textContent = this.user.email;
+      $("cloudBtn").textContent = "☁️✅";
+    } else {
+      $("cloudAuth").style.display = "block";
+      $("cloudInfo").style.display = "none";
+      $("cloudBtn").textContent = "☁️";
+    }
+    $("cloudStatus").style.display = this.user ? "flex" : "none";
+    if(this.user) $("cloudStatus").classList.add("on");
+  },
+  signup: function() {
+    var self = this;
+    var email = $("cEmail").value.trim(), pw = $("cPw").value;
+    this.client.auth.signUp({email:email, password:pw}).then(function(res) {
+      if(res.error) throw res.error;
+      toast("가입 확인 이메일을 확인하세요");
+    }).catch(function(e) { toast("실패: " + e.message); });
+  },
+  login: function() {
+    var self = this;
+    var email = $("cEmail").value.trim(), pw = $("cPw").value;
+    this.client.auth.signInWithPassword({email:email, password:pw}).then(function(res) {
+      if(res.error) throw res.error;
+      self.user = res.data.user;
+      self.showView();
+      toast("클라우드 로그인 성공");
+      return self.syncPull();
+    }).catch(function(e) { toast("실패: " + e.message); });
+  },
+  logout: function() {
+    this.client.auth.signOut();
+    this.user = null;
+    this.showView();
+    toast("로그아웃됨");
+  },
+  syncPush: function(id) {
+    var self = this;
+    if(!this.user) return Promise.resolve();
+    return DB.getById(id).then(function(entry) {
+      if(!entry) return;
+      var data = {
+        user_id: self.user.id,
+        svc: entry.svc,
+        usr: entry.usr,
+        epw: b64(entry.epw),
+        memo: entry.memo,
+        local_id: entry.id,
+        ts: entry.ts
+      };
+      return self.client.from("vault_entries").upsert(data, {onConflict: "user_id,local_id"});
+    });
+  },
+  syncDel: function(id) {
+    if(!this.user) return Promise.resolve();
+    return this.client.from("vault_entries").delete().match({user_id: this.user.id, local_id: id});
+  },
+  syncConfigPush: function(salt, verify) {
+    if(!this.user) return Promise.resolve();
+    return this.client.from("vault_config").upsert({
+      user_id: this.user.id,
+      salt: b64(salt),
+      verify: b64(verify),
+      updated_at: new Date().toISOString()
+    });
+  },
+  syncConfigPull: function() {
+    var self = this;
+    if(!this.user) return Promise.resolve();
+    return this.client.from("vault_config").select("*").single().then(function(res) {
+      if(res.error) return; // Not found is okay
+      var salt = unb64(res.data.salt), verify = unb64(res.data.verify);
+      return Promise.all([
+        DB.setCfg("salt", salt),
+        DB.setCfg("verify", verify)
+      ]);
+    });
+  },
+  syncPull: function() {
+
+    var self = this;
+    if(!this.user) return;
+    return this.client.from("vault_entries").select("*").then(function(res) {
+      if(res.error) throw res.error;
+      var promises = res.data.map(function(item) {
+        return DB.addWithId(item.local_id, item.svc, item.usr, unb64(item.epw), item.memo, item.ts);
+      });
+      return Promise.all(promises);
+    }).then(function() {
+      app.render();
+    });
+  },
+  checkSession: function() {
+    var self = this;
+    var url = localStorage.getItem("sb_url"), key = localStorage.getItem("sb_key");
+    if(url && key) {
+      $("sbUrl").value = url; $("sbKey").value = key;
+      this.client = supabase.createClient(url, key);
+      this.client.auth.getUser().then(function(res) {
+        if(res.data.user) {
+          self.user = res.data.user;
+          self.showView();
+          self.subscribe();
+          self.syncPull();
+        }
+      });
+    }
+  },
+  subscribe: function() {
+    var self = this;
+    this.client.channel("changes").on("postgres_changes", {event: "*", schema: "public", table: "vault_entries"}, function(pay) {
+      if(pay.new && pay.new.user_id === self.user.id) {
+        self.syncPull();
+      }
+    }).subscribe();
+  }
+};
+
+
 var app = {
   init: function() {
     var self = this;
@@ -431,6 +617,7 @@ var app = {
         });
       });
       genPw();
+      cloud.checkSession();
     }).catch(function(err) {
       console.error(err);
     });
@@ -445,9 +632,24 @@ var app = {
       return DB.getCfg("verify");
     }).then(function(v) {
       verify = v;
-      if (!salt || !verify) { throw new Error("SETUP_REQUIRED"); }
+      if (!salt || !verify) {
+        if (cloud.user) {
+          return cloud.syncConfigPull().then(function() {
+            return DB.getCfg("salt");
+          }).then(function(s2) {
+            salt = s2;
+            return DB.getCfg("verify");
+          }).then(function(v2) {
+            verify = v2;
+            if (!salt || !verify) throw new Error("SETUP_REQUIRED");
+            return C.derive(pw, salt);
+          });
+        }
+        throw new Error("SETUP_REQUIRED");
+      }
       return C.derive(pw, salt);
     }).then(function() {
+
       return C.decrypt(verify);
     }).then(function() {
       self.showVault();
@@ -471,12 +673,14 @@ var app = {
     C.derive(p1, salt).then(function() {
       return C.encrypt("CONNECT_VAULT_OK");
     }).then(function(verify) {
+      cloud.syncConfigPush(salt, verify);
       return Promise.all([
         DB.setCfg("salt", salt),
         DB.setCfg("verify", verify),
         DB.clear()
       ]);
     }).then(function() {
+
       hideOverlay("oSetup");
       $("newPw").value = ""; $("newPw2").value = "";
       toast("설정 완료");
@@ -565,8 +769,10 @@ var app = {
     if (!svc || !pw) { toast("필수 항목을 입력하세요"); return; }
     C.encrypt(pw).then(function(epw) {
       return DB.add(svc, usr, epw, memo);
-    }).then(function() {
+    }).then(function(id) {
+      cloud.syncPush(id);
       $("aSvc").value = ""; $("aUsr").value = ""; $("aPw").value = ""; $("aMemo").value = "";
+
       hideOverlay("oAdd"); toast("저장됨");
       self.render();
     });
@@ -575,6 +781,7 @@ var app = {
     var self = this;
     if (!confirm("삭제하시겠습니까?")) return;
     DB.del(id).then(function() {
+      cloud.syncDel(id);
       toast("삭제됨");
       self.render();
     });
@@ -602,6 +809,7 @@ var app = {
     epwPromise.then(function(epw) {
       return DB.update(id, svc, usr, epw, memo);
     }).then(function() {
+      cloud.syncPush(id);
       self._editId = null;
       hideOverlay("oEdit"); toast("수정됨");
       self.render();
